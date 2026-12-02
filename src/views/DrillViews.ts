@@ -3,6 +3,7 @@ import { nanoid } from 'nanoid';
 import { CacheManager } from '../cache/cacheManager';
 import { DrillCard } from '../cache/drillTypes';
 import { playDrillComboSound, playFailSound } from '../audio';
+import { StopwatchTimer } from '../utils/timer';
 import type SpacedRepetitionPlugin from '../main';
 
 interface DrillTreeNode {
@@ -227,9 +228,7 @@ export class DrillSessionView {
   private isFinished = false;
   private currentCombo = 0;
 
-  private startTime = Date.now();
-  private elapsedTimeMs = 0;
-  private timerInterval: any = null;
+  private timer: StopwatchTimer;
   private wasAutoStarted = false;
 
   constructor(
@@ -249,14 +248,21 @@ export class DrillSessionView {
     this.folderPath = folderPath;
     this.onBack = onBack;
 
+    this.timer = new StopwatchTimer((ms) => {
+      const timerEl = this.containerEl.querySelector('.srf-timer-badge');
+      if (timerEl) {
+        timerEl.textContent = `⏱️ ${StopwatchTimer.formatTime(ms)}`;
+      }
+    }, 200);
+
     this.loadDrills();
-    this.startTimer();
+    this.timer.start(true);
     this.checkAutoStartPomodoro();
     this.render();
   }
 
   public destroy() {
-    this.stopTimer();
+    this.timer.stop();
     this.checkEndAutoPomodoro();
   }
 
@@ -280,7 +286,7 @@ export class DrillSessionView {
   }
 
   private checkEndAutoPomodoro() {
-    const elapsedSec = Math.round(this.elapsedTimeMs / 1000);
+    const elapsedSec = Math.round(this.timer.getElapsedMs() / 1000);
     try {
       (this.app.workspace as any).trigger('spaced-repetition:drill-complete', {
         title: 'Drills',
@@ -316,36 +322,11 @@ export class DrillSessionView {
     this.isFinished = this.drills.length === 0;
   }
 
-  private startTimer() {
-    this.startTime = Date.now();
-    this.timerInterval = setInterval(() => {
-      this.elapsedTimeMs = Date.now() - this.startTime;
-      const timerEl = this.containerEl.querySelector('.srf-timer-badge');
-      if (timerEl) {
-        timerEl.textContent = `⏱️ ${this.formatTime(this.elapsedTimeMs)}`;
-      }
-    }, 200);
-  }
-
-  private stopTimer() {
-    if (this.timerInterval) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
-    }
-  }
-
-  private formatTime(ms: number): string {
-    const totalSeconds = Math.floor(ms / 1000);
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = totalSeconds % 60;
-    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
-  }
-
   private async recordResult(passed: boolean) {
     const currentDrill = this.drills[this.currentIndex];
     if (!currentDrill) return;
 
-    const timeSec = Math.round((Date.now() - this.startTime) / 1000);
+    const timeSec = Math.round(this.timer.getElapsedMs() / 1000);
     const attempts = (currentDrill.attempts || 0) + 1;
     const isCompleted = passed;
     const now = Date.now();
@@ -413,14 +394,14 @@ export class DrillSessionView {
     this.showAnswer = false;
     this.selectedOptionIndices = new Set();
     this.feedbackMessage = null;
-    this.startTime = Date.now();
 
     if (this.currentIndex < this.drills.length - 1) {
       this.currentIndex++;
+      this.timer.start(true);
       this.render();
     } else {
       this.isFinished = true;
-      this.stopTimer();
+      this.timer.stop();
       this.render();
     }
   }
@@ -436,7 +417,7 @@ export class DrillSessionView {
 
     header.createDiv({
       cls: 'srf-timer-badge',
-      text: `⏱️ ${this.formatTime(this.elapsedTimeMs)}`,
+      text: `⏱️ ${StopwatchTimer.formatTime(this.timer.getElapsedMs())}`,
     });
 
     if (this.isFinished) {
@@ -452,7 +433,7 @@ export class DrillSessionView {
           : 'Total time spent: ',
       });
       if (!isAllDone) {
-        p.createEl('strong', { text: this.formatTime(this.elapsedTimeMs) });
+        p.createEl('strong', { text: StopwatchTimer.formatTime(this.timer.getElapsedMs()) });
       }
 
       const returnBtn = finishScreen.createEl('button', {

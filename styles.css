@@ -346,6 +346,10 @@
   transform: rotateY(180deg);
 }
 
+.srf-card-flipper.no-anim {
+  transition: none !important;
+}
+
 .srf-card-scene.shake {
   animation: srf-shake 0.4s cubic-bezier(.36,.07,.19,.97) both;
 }
@@ -537,6 +541,14 @@
 .srf-rating-btn.hard { border-color: var(--color-orange, #f97316); }
 .srf-rating-btn.good { border-color: var(--color-green, #22c55e); }
 .srf-rating-btn.easy { border-color: var(--color-blue, #3b82f6); }
+
+.srf-rating-btn.is-disabled,
+.srf-rating-btn:disabled {
+  opacity: 0.35;
+  filter: grayscale(100%);
+  cursor: not-allowed;
+  pointer-events: none;
+}
 
 .srf-btn-separator {
   width: 1px;
@@ -766,6 +778,16 @@
   border-radius: 6px;
   border: 1px solid var(--background-modifier-border);
   color: var(--interactive-accent);
+}
+
+.srf-flashcard-timer {
+  width: fit-content;
+  margin: 0 auto 14px;
+  border: none;
+  outline: none;
+  color: #111827;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
+  transition: background-color 0.15s linear;
 }
 
 .srf-drill-card {

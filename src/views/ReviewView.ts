@@ -5,6 +5,7 @@ import { FSRSEngine } from '../fsrs/engine';
 import { Flashcard } from '../parser/parser';
 import { serializeFSRSCard } from '../fsrs/dataMap';
 import { playSuccessSound, playFailSound, playFlipSound } from '../audio';
+import { StopwatchTimer, getFlashcardTimerColor } from '../utils/timer';
 import type SpacedRepetitionPlugin from '../main';
 
 export class ReviewView {
@@ -20,11 +21,13 @@ export class ReviewView {
   private reviewQueue: { file: string; card: Flashcard }[] = [];
   private currentCardIndex = 0;
   private isShowingAnswer = false;
+  private hasFlippedCurrentCard = false;
   private cardStartTime = 0;
   private sessionStartTime = 0;
   private combo = 0;
   private wasAutoStarted = false;
   private keydownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private cardTimer: StopwatchTimer;
 
   constructor(
     containerEl: HTMLElement,
@@ -49,6 +52,11 @@ export class ReviewView {
     this.currentCardIndex = 0;
     this.cardStartTime = Date.now();
     this.sessionStartTime = Date.now();
+    this.cardTimer = new StopwatchTimer((ms) => this.updateTimerDisplay(ms), 100);
+
+    if (this.reviewQueue.length > 0) {
+      this.cardTimer.start(true);
+    }
 
     this.checkAutoStartPomodoro();
     this.attachKeyboardListener();
@@ -56,8 +64,29 @@ export class ReviewView {
   }
 
   public destroy() {
+    this.cardTimer.stop();
     this.detachKeyboardListener();
     this.checkEndAutoPomodoro();
+  }
+
+  private isEasyDisabled(): boolean {
+    return this.cardTimer.getElapsedMs() >= 15000;
+  }
+
+  private updateTimerDisplay(elapsedMs: number) {
+    const timerEl = this.containerEl.querySelector('.srf-flashcard-timer') as HTMLElement | null;
+    if (timerEl) {
+      timerEl.textContent = `⏱️ ${StopwatchTimer.formatTime(elapsedMs)}`;
+      timerEl.style.backgroundColor = getFlashcardTimerColor(elapsedMs);
+    }
+
+    if (elapsedMs >= 15000) {
+      const easyBtn = this.containerEl.querySelector('.srf-rating-btn.easy') as HTMLButtonElement | null;
+      if (easyBtn && !easyBtn.disabled) {
+        easyBtn.disabled = true;
+        easyBtn.addClass('is-disabled');
+      }
+    }
   }
 
   private attachKeyboardListener() {
@@ -69,6 +98,12 @@ export class ReviewView {
       }
 
       if (this.currentCardIndex >= this.reviewQueue.length) return;
+
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        this.toggleAnswer();
+        return;
+      }
 
       if (!this.isShowingAnswer) {
         if (e.key === ' ' || e.key === 'Enter') {
@@ -87,7 +122,9 @@ export class ReviewView {
           this.processReview(Rating.Good);
         } else if (e.key === '4') {
           e.preventDefault();
-          this.processReview(Rating.Easy);
+          if (!this.isEasyDisabled()) {
+            this.processReview(Rating.Easy);
+          }
         } else if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
           this.processReview(Rating.Good);
@@ -143,18 +180,37 @@ export class ReviewView {
 
   public toggleAnswer() {
     const currentItem = this.reviewQueue[this.currentCardIndex];
-    if (currentItem) {
-      this.isShowingAnswer = !this.isShowingAnswer;
-      if (this.plugin.settings.enableAudio) {
-        playFlipSound();
-      }
-      this.render();
+    if (!currentItem) return;
+
+    if (!this.hasFlippedCurrentCard) {
+      this.hasFlippedCurrentCard = true;
+      this.cardTimer.stop();
     }
+
+    this.isShowingAnswer = !this.isShowingAnswer;
+    if (this.plugin.settings.enableAudio) {
+      playFlipSound();
+    }
+
+    const flipper = this.containerEl.querySelector('.srf-card-flipper');
+    if (flipper) {
+      flipper.classList.toggle('is-flipped', this.isShowingAnswer);
+      const easyBtn = flipper.querySelector<HTMLButtonElement>('.srf-rating-btn.easy');
+      if (easyBtn) {
+        const disabled = this.isEasyDisabled();
+        easyBtn.disabled = disabled;
+        easyBtn.classList.toggle('is-disabled', disabled);
+      }
+      return;
+    }
+
+    this.render();
   }
 
   public async processReview(rating: Rating) {
     const currentItem = this.reviewQueue[this.currentCardIndex];
     if (!currentItem || !currentItem.card.fsrsData) return;
+    if (rating === Rating.Easy && this.isEasyDisabled()) return;
 
     const timeTaken = Date.now() - this.cardStartTime;
     if (timeTaken > 500 && timeTaken < 60000) {
@@ -212,12 +268,20 @@ export class ReviewView {
       await this.plugin.saveSettings();
 
       this.isShowingAnswer = false;
+      this.hasFlippedCurrentCard = false;
       this.currentCardIndex++;
       this.cardStartTime = Date.now();
 
       if (this.currentCardIndex >= this.reviewQueue.length) {
         this.reviewQueue = this.cacheManager.getReviewQueue(this.reviewPrefix);
         this.currentCardIndex = 0;
+      }
+
+      if (this.reviewQueue.length === 0 || this.currentCardIndex >= this.reviewQueue.length) {
+        this.cardTimer.stop();
+      } else {
+        this.cardTimer.reset();
+        this.cardTimer.start();
       }
 
       this.render();
@@ -246,6 +310,7 @@ export class ReviewView {
     const isCompleted = this.reviewQueue.length === 0 || this.currentCardIndex >= this.reviewQueue.length;
 
     if (isCompleted) {
+      this.cardTimer.stop();
       const compDiv = reviewWrapper.createDiv('srf-complete-container');
       compDiv.createEl('h2', { cls: 'srf-complete-title', text: '🎉 Congratulations!' });
       compDiv.createEl('p', { cls: 'srf-complete-sub', text: 'You have reviewed all due flashcards.' });
@@ -271,10 +336,24 @@ export class ReviewView {
       comboTracker.style.transform = `scale(${1 + Math.min(this.combo * 0.05, 0.3)})`;
     }
 
+    // Fixed Timer above the card (outside 3D flipper)
+    const initialElapsed = this.cardTimer.getElapsedMs();
+    const timerEl = reviewWrapper.createDiv({
+      cls: 'srf-timer-badge srf-flashcard-timer',
+      text: `⏱️ ${StopwatchTimer.formatTime(initialElapsed)}`,
+    });
+    timerEl.style.backgroundColor = getFlashcardTimerColor(initialElapsed);
+
+    if (!this.hasFlippedCurrentCard && !this.cardTimer.isRunning()) {
+      this.cardTimer.start(false);
+    }
+
     // 3D Card Scene
     const cardScene = reviewWrapper.createDiv('srf-card-scene');
+    const animCls = this.plugin.settings.enableAnimations ? '' : 'no-anim';
+    const flippedCls = this.isShowingAnswer ? 'is-flipped' : '';
     const flipper = cardScene.createDiv({
-      cls: `srf-card-flipper ${this.isShowingAnswer && this.plugin.settings.enableAnimations ? 'is-flipped' : ''}`,
+      cls: `srf-card-flipper ${animCls} ${flippedCls}`.trim(),
     });
 
     // Breadcrumbs
@@ -287,7 +366,9 @@ export class ReviewView {
 
     // Front Face
     const frontFace = flipper.createDiv('srf-card-face srf-card-front');
-    frontFace.onclick = () => {
+    frontFace.onclick = (e) => {
+      if (window.getSelection()?.toString()) return;
+      if ((e.target as HTMLElement).closest('button, a, input, select, textarea')) return;
       if (!this.isShowingAnswer) this.toggleAnswer();
     };
 
@@ -305,6 +386,11 @@ export class ReviewView {
 
     // Back Face
     const backFace = flipper.createDiv('srf-card-face srf-card-back');
+    backFace.onclick = (e) => {
+      if (window.getSelection()?.toString()) return;
+      if ((e.target as HTMLElement).closest('button, a, input, select, textarea')) return;
+      if (this.isShowingAnswer) this.toggleAnswer();
+    };
     const backContext = backFace.createDiv('srf-card-context');
     backContext.textContent = breadcrumbsText;
 
@@ -334,7 +420,11 @@ export class ReviewView {
     rating: Rating,
     card: Flashcard
   ): HTMLButtonElement {
-    const btn = container.createEl('button', { cls: `srf-rating-btn ${cls}` });
+    const disabled = rating === Rating.Easy && this.isEasyDisabled();
+    const btn = container.createEl('button', {
+      cls: `srf-rating-btn ${cls}${disabled ? ' is-disabled' : ''}`,
+    });
+    btn.disabled = disabled;
     btn.createSpan({ text: label });
 
     if (this.plugin.settings.showIntervalPredictions && rating !== Rating.Again && card.fsrsData) {
